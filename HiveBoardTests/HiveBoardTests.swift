@@ -350,6 +350,27 @@ final class NativeInkTests: XCTestCase {
         XCTAssertEqual(s.points.count, NativeInk.maxPoints)
     }
 
+    func testLiftCarriesItsTime() {
+        var s = InkStroke()
+        s.add(InkPoint(x: 10, y: 20, p: 0.5, t: 0))
+        s.add(InkPoint(x: 30, y: 20, p: 0.6, t: 40))
+        s.add(InkPoint(x: 30, y: 20, p: 0.7, t: 300))   // held still: the same place, dropped
+        s.lift(at: 900)
+        XCTAssertEqual(s.points.count, 3)
+        XCTAssertEqual(s.points.last, InkPoint(x: 30, y: 20, p: 0.6, t: 900), "the last place again, at the lift")
+        s.lift(at: 900)
+        s.lift(at: .nan)
+        XCTAssertEqual(s.points.count, 3, "a lift no later than the last point adds nothing")
+
+        let o = InkOverlay(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        o.begin(InkTool(), at: InkPoint(x: 1, y: 2, p: 0.5, t: 0), time: 50)
+        o.move([(CGPoint(x: 20, y: 2), 0.5, 50.02)], predicted: [])
+        let e = o.end(at: 50.75)
+        XCTAssertEqual(e?.points.count, 3)
+        XCTAssertEqual(e?.points[1].t ?? 0, 20, accuracy: 0.01)
+        XCTAssertEqual(e?.points.last?.t ?? 0, 750, accuracy: 0.01)
+    }
+
     func testToolMessage() {
         let t = InkTool(["type": "tool", "pen": true, "color": "#1a2B3c", "width": 3.5, "alpha": 0.4,
                          "area": [0, 50, 800, 1000], "holes": [[0, 50, 800, 110], ["x"], [5, 5, 1, 1]] as [Any]])

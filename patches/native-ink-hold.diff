@@ -1,0 +1,104 @@
+--- a/modules/dash/web/js/ink/sheet.js
++++ b/modules/dash/web/js/ink/sheet.js
+@@ -1562,11 +1562,13 @@
+   moved(e) { const q = this.press; if (q && e.pointerId === q.id) q.far = Math.max(q.far, Math.hypot(e.clientX - q.x, e.clientY - q.y)); }
+   hold(p) {
+     this.holdAt = p; clearTimeout(this.holdT);
+-    this.holdT = setTimeout(() => {   // held still: the stroke becomes the shape it meant
+-      if (!this.cur || this.cur.erase || this.cur.t === "hl" || this.cur.lasso) return;
+-      const sn = snapShape(this.cur.p); if (!sn) return;
+-      this.cur.p = sn.p; this.cur.snap = sn.k; this.livePath.setAttribute("d", outline(this.cur));
+-    }, 500);
++    this.holdT = setTimeout(() => this.snapNow(), HOLD_MS);   // held still: the stroke becomes the shape it meant
++  }
++  snapNow() {
++    if (!this.cur || this.cur.erase || this.cur.t === "hl" || this.cur.lasso) return false;
++    const sn = snapShape(this.cur.p); if (!sn) return false;
++    this.cur.p = sn.p; this.cur.snap = sn.k; this.livePath.setAttribute("d", outline(this.cur));
++    return true;
+   }
+   /** The eraser rubs: what it touches goes from view at once, and from the sheet as one step (one undo) when it lifts. Erasing
+    *  each stroke as it was touched repainted the sheet and saved it for every one, which lagged a long rub. */
+@@ -2073,11 +2075,13 @@
+ /* The app's native pen (projects/hive-board HiveBoard/NativeInk.swift, behind its hidden switch, off by default). The app draws the
+  * stroke in flight itself, from the Pencil's coalesced and predicted touches, where the page says a pen writes; the page tells it
+  * the tool and where the paper is ({type:"tool", pen, color, width, alpha, area, holes}, all in CSS pixels of the window), and
+- * the finished points come back as wbPencil.stroke([{x, y, p, t}...]), played through the sheet's own down, move and up so the
+- * stroke is saved the way a Pencil's is. It answers the points the stroke kept, or false (no page, not a pen, a selection up):
++ * the finished points come back as wbPencil.stroke([[x, y, p, ms]...]) (the app's form; {x, y, p, t} objects work too), played
++ * through the sheet's own down, move and up so the stroke is saved the way a Pencil's is. The times stand in for the hold timer,
++ * which a replay never waits for: a pen that rested HOLD_MS before the lift (the app's last point is the lift) snaps to its shape.
++ * It answers the points the stroke kept, or false (no page, not a pen, a selection up):
+  * the app then stops taking strokes until the page sends the tool again. A real Pencil press where the app takes strokes is left
+  * to the app (wbOwns), so a stroke is never saved twice. */
+-const WB_PID = 9999, WB_MAX = 20000;
++const WB_PID = 9999, WB_MAX = 20000, HOLD_MS = 500;
+ let wbNative = false, wbSent = null, wbSentAt = "", wbRaf = 0;
+ const wbIn = (x, y, r) => x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3];
+ function wbOwns(e) {
+@@ -2126,13 +2130,19 @@
+   if (!wbNative || !FOCUS || !Array.isArray(pts) || !pts.length || pts.length > WB_MAX) return false;
+   const s = FOCUS.sheet, t = K.TOOL.t;
+   if (!s.th || (t !== "pen" && t !== "hl") || s.sel || s.drag) { wbTool(true); return false; }
+-  const ok = pts.filter(q => q && Number.isFinite(q.x) && Number.isFinite(q.y)).map(q => ({ x: q.x, y: q.y, p: Number.isFinite(q.p) ? Math.max(0, Math.min(1, q.p)) : .5 }));
+-  if (!ok.length) return false;
++  const ok = pts.map(q => Array.isArray(q) ? { x: q[0], y: q[1], p: q[2], t: q[3] } : q).filter(q => q && Number.isFinite(q.x) && Number.isFinite(q.y))
++    .map(q => ({ x: q.x, y: q.y, p: Number.isFinite(q.p) ? Math.max(0, Math.min(1, q.p)) : .5, t: Number.isFinite(q.t) ? q.t : null }));
++  // the app takes its pen back on a false answer: the tool goes again, even unchanged, so the next stroke is the app's once more
++  const no = () => { wbSentAt = ""; wbTool(); return false; };
++  if (!ok.length) return no();
+   const ev = (q, b) => ({ pointerId: WB_PID, pointerType: "pen", isPrimary: true, button: 0, buttons: b, clientX: q.x, clientY: q.y, pressure: q.p, width: 1, height: 1,
+     target: s.c, preventDefault() {}, stopPropagation() {}, getCoalescedEvents: () => [], getPredictedEvents: () => [] });
+   s.down(ev(ok[0], 1));
+-  if (!s.cur || s.pid !== WB_PID) return false;
+-  for (const q of ok.slice(1)) s.move(ev(q, 1));
++  if (!s.cur || s.pid !== WB_PID) return no();
++  let at = s.holdAt, since = ok[0].t;   // when the pen came to the place it rests at (the sheet's own hold() moves holdAt)
++  for (const q of ok.slice(1)) { s.move(ev(q, 1)); if (s.holdAt !== at) { at = s.holdAt; since = q.t; } }
++  const end = ok.at(-1).t;
++  if (since != null && end != null && end - since >= HOLD_MS) s.snapNow();
+   const n = s.cur.p.length;
+   s.up(ev(ok.at(-1), 0));
+   wbTool();
+--- a/modules/dash/web/test/drive_hiveboard_ink.mjs
++++ b/modules/dash/web/test/drive_hiveboard_ink.mjs
+@@ -72,7 +72,39 @@
+   ok("the eraser tells the app there is no pen", (await tools()).at(-1)?.pen === false, JSON.stringify((await tools()).at(-1)));
+   ok("and a stroke then answers false and saves nothing", (await page.eval(`wbPencil.stroke(${JSON.stringify(pts)})`)) === false && (await strokes("nat1")).length === 2);
+   await K(`K.setTool("t", "pen"); return 1;`); await page.sleep(300);
++  const sent = (await tools()).length;
+   ok("bad points answer false", (await page.eval(`[wbPencil.stroke([]), wbPencil.stroke("x"), wbPencil.stroke([{ x: "a", y: null }])]`)).every(v => v === false) && (await strokes("nat1")).length === 2);
++  await page.sleep(300);
++  ok("and the app is told the pen again, so it takes the next stroke", (await tools()).length > sent && (await tools()).at(-1)?.pen === true, JSON.stringify({ sent, now: (await tools()).length }));
++
++  // ---- the app's own form: [[x, y, pressure, ms], ...], its last point the lift ----
++  const arr = pts.map(q => [q.x, q.y - 60, q.p, q.t]);
++  const n3 = await page.eval(`wbPencil.stroke(${JSON.stringify(arr)})`); await page.sleep(400);
++  ss = await strokes("nat1");
++  const s3 = ss[2];
++  ok("the app's [x, y, p, ms] points save one stroke with those points", n3 === 24 && ss.length === 3 && s3.p.length === 24 && !s3.snap
++    && s3.p.every((q, i) => Math.abs(q[0] - (arr[i][0] - geo[0]) * sc) < .2 && Math.abs(q[1] - (arr[i][1] - geo[1]) * sc) < .2), JSON.stringify({ n3, len: ss.length, snap: s3 && s3.snap }));
++
++  // ---- hold-to-snap: the times stand in for the hold timer ----
++  const line = (dy, rest, mid) => {
++    const out = Array.from({ length: 20 }, (_, i) => [cx - 100 + i * 10, cy + dy + Math.round(4 * Math.sin(i)), .5, i * 8 + (mid && i >= 10 ? 700 : 0)]);
++    const z = out.at(-1); out.push([z[0], z[1], z[2], z[3] + rest]);   // the lift: the last place again, at the lift time
++    return out;
++  };
++  const held = await page.eval(`wbPencil.stroke(${JSON.stringify(line(-90, 600))})`); await page.sleep(400);
++  ss = await strokes("nat1");
++  ok("a pen that rests 600 ms before the lift snaps to a line", ss.length === 4 && ss[3].snap === "line" && ss[3].p.length === 2 && held === 2, JSON.stringify({ held, len: ss.length, s: ss[3] && { snap: ss[3].snap, n: ss[3].p.length } }));
++  await page.eval(`wbPencil.stroke(${JSON.stringify(line(-30, 100))})`); await page.sleep(400);
++  ss = await strokes("nat1");
++  ok("lifted 100 ms after it stops, it stays as drawn", ss.length === 5 && !ss[4].snap && ss[4].p.length === 20, JSON.stringify({ len: ss.length, s: ss[4] && { snap: ss[4].snap, n: ss[4].p.length } }));
++  await page.eval(`wbPencil.stroke(${JSON.stringify(line(30, 20, true))})`); await page.sleep(400);
++  ss = await strokes("nat1");
++  ok("a rest in the middle, then moving on, does not snap", ss.length === 6 && !ss[5].snap && ss[5].p.length === 20, JSON.stringify({ len: ss.length, s: ss[5] && { snap: ss[5].snap, n: ss[5].p.length } }));
++  await K(`K.setTool("t", "hl"); return 1;`); await page.sleep(300);
++  await page.eval(`wbPencil.stroke(${JSON.stringify(line(60, 600))})`); await page.sleep(400);
++  ss = await strokes("nat1");
++  ok("the highlighter held still does not snap", ss.length === 7 && ss[6].t === "hl" && !ss[6].snap, JSON.stringify({ len: ss.length, s: ss[6] && { t: ss[6].t, snap: ss[6].snap } }));
++  await K(`K.setTool("t", "pen"); return 1;`); await page.sleep(300);
+ 
+   // ---- closed: no pen ----
+   await page.key("Escape"); await page.sleep(600);

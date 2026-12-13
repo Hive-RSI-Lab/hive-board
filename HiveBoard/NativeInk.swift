@@ -8,7 +8,8 @@ import WebKit
 /// With it on, a Pencil stroke on the sheet is drawn by the app while the Pencil is down: a layer over the web view paints
 /// the in-flight line from the Pencil's coalesced touches, plus its predicted ones (drawn, never sent), so the line keeps up
 /// with the tip without waiting for the page. When the Pencil lifts, the points go to the page in one call,
-/// window.wbPencil.stroke([[x, y, pressure, ms], ...]), and the page saves the stroke as if it had drawn it.
+/// window.wbPencil.stroke([[x, y, pressure, ms], ...]), and the page saves the stroke as if it had drawn it. The last point
+/// carries the lift time, so the page can tell a Pencil that rested before lifting (hold-to-snap).
 ///
 /// The page decides where this applies. It sends {type: "tool", pen, color, width, alpha, area, holes}: pen is true while a
 /// drawing tool (pen, highlighter) is on; area is the sheet's rectangle and holes the toolbars over it, all in the page's
@@ -43,6 +44,13 @@ struct InkStroke: Equatable {
         q.t = max(points.last?.t ?? 0, q.t)
         if let l = points.last, l.x == q.x, l.y == q.y { return }   // a still Pencil sends the same point again
         points.append(q)
+    }
+
+    /// The Pencil lifted at `t` (ms). A Pencil held still sends no new place, so without this the page could not tell how
+    /// long it rested before the lift, and hold-to-snap needs that: the last place again, at the lift time.
+    mutating func lift(at t: Double) {
+        guard t.isFinite, let l = points.last, t > l.t, points.count < NativeInk.maxPoints else { return }
+        points.append(InkPoint(x: l.x, y: l.y, p: l.p, t: t))
     }
 
     var json: String {
@@ -139,10 +147,12 @@ final class InkOverlay: UIView {
         paint()
     }
 
-    /// The Pencil lifted: the stroke to send. The line stays painted until `clear`, so nothing blinks before the page draws it.
-    func end() -> InkStroke? {
+    /// The Pencil lifted (at `time`, when known): the stroke to send. The line stays painted until `clear`, so nothing blinks
+    /// before the page draws it.
+    func end(at time: TimeInterval? = nil) -> InkStroke? {
         guard drawing else { return nil }
         drawing = false
+        if let time { stroke.lift(at: (time - t0) * 1000) }
         predicted = []
         paint()
         return stroke
@@ -215,7 +225,7 @@ final class InkRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
         guard let t = touch, touches.contains(t), let o = overlay else { return }
         let cs = event.coalescedTouches(for: t) ?? [t]
         o.move(cs.map { ($0.preciseLocation(in: o), Self.pressure($0), $0.timestamp) }, predicted: [])
-        if let s = o.end() { finished(s) }
+        if let s = o.end(at: t.timestamp) { finished(s) }
         state = .ended
     }
 

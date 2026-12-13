@@ -83,7 +83,9 @@ prefix of yours and use that bundle id below.)
    register the iPad once: plug it into the laptop, open iTunes, click the iPad icon, then click **Serial Number** on
    the Summary page until it shows the UDID; right-click to copy it, and add it at
    [Devices](https://developer.apple.com/account/resources/devices/list) with **+**.
-   Then run the workflow again.
+   Then run the workflow again. Each run that takes this second way can make one more Apple Development certificate,
+   because every runner starts empty. If Apple says the certificate limit is reached, revoke the older "Apple
+   Development" certificates at [Certificates](https://developer.apple.com/account/resources/certificates/list).
 7. **Add yourself as an internal tester.** App Store Connect, **Apps**, **Hive Board**, **TestFlight**. Under
    **Internal Testing** click **+**, make a group called `Me`, and add yourself (your Apple account must be a user on the
    team, which the account holder is). Turn on **Automatic distribution** so every new build reaches the group by

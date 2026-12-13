@@ -1,6 +1,8 @@
 import CryptoKit
 import Security
+import SwiftUI
 import UIKit
+import WebKit
 import XCTest
 @testable import HiveBoard
 
@@ -224,5 +226,105 @@ final class PencilTests: XCTestCase {
         XCTAssertEqual(Keychain.load(host)?.token, "d.e.f")
         Keychain.remove(host)
         XCTAssertNil(Keychain.load(host))
+    }
+}
+
+/// The hidden ink-latency readout: the numbers, and the bridge from a page on the simulator back to the meter.
+final class LatencyTests: XCTestCase {
+    func testStats() throws {
+        XCTAssertNil(LatencyStats([]))
+        let one = try XCTUnwrap(LatencyStats([7]))
+        XCTAssertEqual(one.median, 7); XCTAssertEqual(one.p95, 7)
+        let s = try XCTUnwrap(LatencyStats((1...100).map(Double.init).shuffled()))
+        XCTAssertEqual(s.median, 50.5)
+        XCTAssertEqual(s.p95, 95)
+        XCTAssertEqual(s.count, 100)
+        XCTAssertEqual(LatencyStats([4, 1, 3])?.median, 3)
+    }
+
+    func testMeterKeepsOnlyGoodTimes() {
+        let m = LatencyMeter()
+        m.add(["type": "latency", "down": [3, -1, "x", 2500, Double.nan, 5.5], "frame": "no"])
+        XCTAssertEqual(m.down, [3, 5.5])
+        XCTAssertEqual(m.frame, [])
+        m.add(["frame": Array(repeating: 1.0, count: 900)])
+        XCTAssertEqual(m.frame.count, 200, "at most 200 per message")
+        for _ in 0..<5 { m.add(["frame": Array(repeating: 2.0, count: 200)]) }
+        XCTAssertEqual(m.frame.count, LatencyMeter.keep)
+        m.reset()
+        XCTAssertNil(m.downStats)
+    }
+
+    /// A page on the simulator gets the app's timing script, is sent pen events, and the real board's handler reads
+    /// the numbers it posts back into the meter. A page from another host is not listened to.
+    @MainActor
+    func testBridgeReadsANumberBack() throws {
+        let meter = LatencyMeter()
+        let hive = Hive(name: "T", host: "board.test")
+        var phase = BoardView.Phase.open
+        let web = BoardWeb(opened: Opened(hive: hive, thread: "t", sid: "board", fresh: false),
+                           phase: Binding(get: { phase }, set: { phase = $0 }), close: {}, needsSignIn: {}, meter: meter)
+        let coord = web.makeCoordinator()
+        let cfg = WKWebViewConfiguration()
+        cfg.userContentController.add(WeakHandler(coord), name: "hiveBoard")
+        cfg.userContentController.addUserScript(LatencyProbe.userScript)
+        let w = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 320), configuration: cfg)
+        // in a window, so the page gets animation frames
+        let win = UIWindow(frame: UIScreen.main.bounds)
+        win.rootViewController = UIViewController()
+        win.rootViewController?.view.addSubview(w)
+        win.makeKeyAndVisible()
+        defer { w.removeFromSuperview(); win.isHidden = true }
+
+        let page = """
+        <!doctype html><body style="margin:0"><canvas id=c width=300 height=300></canvas><script>
+        const g = document.getElementById('c').getContext('2d');
+        const pe = (t, x, b) => new PointerEvent(t, { pointerType: 'pen', pointerId: 2, clientX: x, clientY: x, buttons: b, bubbles: true });
+        let i = 0;
+        const step = () => {
+          const x = 10 + i * 4;
+          const c = document.getElementById('c');
+          c.dispatchEvent(pe(i === 0 ? 'pointerdown' : 'pointermove', x, 1));
+          g.fillRect(x, x, 3, 3);
+          if (++i < 30) requestAnimationFrame(step); else c.dispatchEvent(pe('pointerup', x, 0));
+        };
+        requestAnimationFrame(step);
+        </script></body>
+        """
+        w.loadHTMLString(page, baseURL: URL(string: "https://board.test/")!)
+
+        let got = expectation(description: "a latency number comes back")
+        let until = Date().addingTimeInterval(20)
+        func poll() {
+            if meter.downStats != nil && meter.frameStats != nil { got.fulfill(); return }
+            if Date() > until { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: poll)
+        }
+        poll()
+        wait(for: [got], timeout: 25)
+
+        let d = try XCTUnwrap(meter.downStats), f = try XCTUnwrap(meter.frameStats)
+        print("ink latency on the simulator: pen-down→paint \(d.text) (n=\(d.count)), event→frame \(f.text) (n=\(f.count))")
+        XCTAssertEqual(d.count, 1, "one pen-down")
+        XCTAssertGreaterThan(f.count, 5)
+        XCTAssertTrue(d.median >= 0 && d.median < 2000)
+        XCTAssertTrue(f.p95 >= f.median)
+
+        // the same page from another host: the handler drops it
+        let other = LatencyMeter()
+        let web2 = BoardWeb(opened: Opened(hive: Hive(name: "U", host: "elsewhere.test"), thread: "t", sid: "board", fresh: false),
+                            phase: Binding(get: { phase }, set: { phase = $0 }), close: {}, needsSignIn: {}, meter: other)
+        let coord2 = web2.makeCoordinator()
+        cfg.userContentController.removeScriptMessageHandler(forName: "hiveBoard")
+        cfg.userContentController.add(WeakHandler(coord2), name: "hiveBoard")
+        let w2 = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 320), configuration: cfg)
+        win.rootViewController?.view.addSubview(w2)
+        defer { w2.removeFromSuperview() }
+        w2.loadHTMLString(page, baseURL: URL(string: "https://board.test/")!)
+        let quiet = expectation(description: "two seconds pass")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { quiet.fulfill() }
+        wait(for: [quiet], timeout: 5)
+        XCTAssertNil(other.downStats)
+        XCTAssertNil(other.frameStats)
     }
 }

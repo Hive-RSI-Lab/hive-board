@@ -218,6 +218,8 @@ struct HivesView: View {
     @State private var name = ""
     @State private var address = ""
     @State private var problem: String?
+    @AppStorage(LatencyProbe.key) private var inkLatency = false
+    @State private var tools = false   // the hidden switches: long-press the version to show them
 
     var body: some View {
         NavigationStack {
@@ -256,6 +258,17 @@ struct HivesView: View {
 
                 Section {
                     LabeledContent("Version", value: "\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"))")
+                        .contentShape(Rectangle())
+                        .onLongPressGesture { tools.toggle() }
+                        .accessibilityIdentifier("version")
+                }
+
+                if tools || inkLatency {
+                    Section {
+                        Toggle("Show ink latency", isOn: $inkLatency).accessibilityIdentifier("ink-latency-switch")
+                    } footer: {
+                        Text("Times the Pencil inside an open whiteboard: pen-down to paint and event to frame, median and 95th. Takes effect the next time a board opens.")
+                    }
                 }
             }
             .navigationTitle("Hives")

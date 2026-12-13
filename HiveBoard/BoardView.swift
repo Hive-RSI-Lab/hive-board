@@ -9,12 +9,15 @@ struct BoardView: View {
     @EnvironmentObject var model: AppModel
     @State private var phase: Phase = .loading
     @State private var showBack = false
+    @AppStorage(LatencyProbe.key) private var inkLatency = false
+    @StateObject private var meter = LatencyMeter()
 
     enum Phase: Equatable { case loading, open, missing, failed(String) }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            BoardWeb(opened: opened, phase: $phase, close: close, needsSignIn: { model.boardNeedsSignIn(opened) })
+            BoardWeb(opened: opened, phase: $phase, close: close, needsSignIn: { model.boardNeedsSignIn(opened) },
+                     meter: inkLatency ? meter : nil)
                 .ignoresSafeArea()
             if phase != .open {
                 cover
@@ -28,6 +31,11 @@ struct BoardView: View {
                 }
                 .padding(.leading, 16).padding(.top, 14)
                 .accessibilityIdentifier("board-back")
+            }
+            if inkLatency && phase == .open {
+                LatencyReadout(meter: meter)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(16)
             }
         }
         .statusBarHidden()
@@ -126,6 +134,8 @@ struct BoardWeb: UIViewRepresentable {
     @Binding var phase: BoardView.Phase
     let close: () -> Void
     let needsSignIn: () -> Void
+    /// Set while the hidden ink-latency switch is on: the page's timings go here.
+    var meter: LatencyMeter? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -136,6 +146,7 @@ struct BoardWeb: UIViewRepresentable {
         cfg.allowsInlineMediaPlayback = true
         cfg.defaultWebpagePreferences.preferredContentMode = .recommended
         cfg.userContentController.add(WeakHandler(context.coordinator), name: "hiveBoard")
+        if meter != nil { cfg.userContentController.addUserScript(LatencyProbe.userScript) }
         let w = WKWebView(frame: .zero, configuration: cfg)
         w.navigationDelegate = context.coordinator
         w.uiDelegate = context.coordinator
@@ -184,7 +195,7 @@ struct BoardWeb: UIViewRepresentable {
 
         private var host: String { parent.opened.hive.host }
 
-        // MARK: the page's messages: ready, open {th, sid, title, found}, close {th}
+        // MARK: the page's messages: ready, open {th, sid, title, found}, close {th}, latency {down, frame}
 
         func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
             guard m.frameInfo.isMainFrame, m.frameInfo.securityOrigin.host == host,
@@ -194,6 +205,8 @@ struct BoardWeb: UIViewRepresentable {
                 withAnimation(.easeOut(duration: 0.2)) { parent.phase = (b["found"] as? Bool ?? true) ? .open : .missing }
             case "close":
                 parent.close()
+            case "latency":
+                parent.meter?.add(b)
             default:
                 break
             }

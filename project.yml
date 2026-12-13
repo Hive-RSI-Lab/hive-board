@@ -1,0 +1,75 @@
+# XcodeGen spec: the CI makes HiveBoard.xcodeproj from this (xcodegen generate). Nothing else is needed to build.
+name: HiveBoard
+options:
+  bundleIdPrefix: ca.hivelab
+  deploymentTarget:
+    iOS: "17.5"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+targets:
+  HiveBoard:
+    type: application
+    platform: iOS
+    sources:
+      - path: HiveBoard
+    info:
+      path: HiveBoard/Info.plist
+      properties:
+        CFBundleDisplayName: Hive Board
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIStatusBarHidden: true
+        UIViewControllerBasedStatusBarAppearance: true
+        UIRequiresFullScreen: false
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleURLTypes:
+          - CFBundleURLName: ca.hivelab.hiveboard
+            CFBundleURLSchemes: [hiveboard]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ca.hivelab.hiveboard
+        PRODUCT_NAME: HiveBoard
+        TARGETED_DEVICE_FAMILY: "2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_PREVIEWS: NO
+  HiveBoardTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: HiveBoardTests
+    dependencies:
+      - target: HiveBoard
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ca.hivelab.hiveboard.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "2"
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/HiveBoard.app/HiveBoard
+        BUNDLE_LOADER: $(TEST_HOST)
+schemes:
+  HiveBoard:
+    build:
+      targets:
+        HiveBoard: all
+        HiveBoardTests: [test]
+    test:
+      targets:
+        - HiveBoardTests

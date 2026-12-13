@@ -1,0 +1,8 @@
+HiveBoard.xcodeproj/
+HiveBoard/Info.plist
+build/
+DerivedData/
+*.ipa
+.DS_Store
+xcuserdata/
+goals.md

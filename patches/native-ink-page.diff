@@ -1,0 +1,189 @@
+--- a/web/js/ink/sheet.js
++++ b/web/js/ink/sheet.js
+@@ -1345,6 +1345,7 @@
+   }
+   down(e) {
+     if (!this.th) return;
++    if (wbOwns(e)) return;   // the app's own pen layer has this one; its points come as one stroke through wbPencil.stroke
+     lag(e, "down"); mark("down " + e.pointerType);
+     // the Pencil on the paper (or any touch on the Write page) leaves a text field that still had the cursor: the strokes'
+     // preventDefault kept it focused, and iOS then put its Paste menu on the next finger tap (the person, 121221141593)
+@@ -2048,7 +2049,9 @@
+     document.documentElement.setAttribute("data-hive-board", "");
+     wbLast = K.TOOL.t;
+     addEventListener("ink:tool", () => { if (K.TOOL.t !== wbLast) { wbPrev = wbLast; wbLast = K.TOOL.t; } });
+-    window.wbPencil = Object.freeze({ tap: a => pencilDo(a), squeeze: (a, x, y) => pencilDo(a, x, y) });
++    wbNative = window.__hbNativeInk === 1;   // set by the app before the page loads, only while its "Draw the stroke natively" switch is on
++    window.wbPencil = Object.freeze({ tap: a => pencilDo(a), squeeze: (a, x, y) => pencilDo(a, x, y), ...(wbNative ? { stroke: wbStroke } : {}) });
++    if (wbNative) wbWatch();
+     // Done, Close or Esc: back to the app's list, unless another sheet opened in its place
+     addEventListener("ink:focusclosed", e => setTimeout(() => { if (!FOCUS) toApp({ type: "close", th: e.detail && e.detail.th }); }, 0));
+     toApp({ type: "ready" });
+@@ -2063,9 +2066,78 @@
+     if (!fresh && !have && !S.history && Date.now() - t0 < 20000) return setTimeout(go, 150);
+     openFocus(th, sid);
+     toApp({ type: "open", th, sid, title: FOCUS ? FOCUS.sheet.model().title : sid, found: have || fresh });
++    wbTool();
+   };
+   go();
+ }
++/* The app's native pen (projects/hive-board HiveBoard/NativeInk.swift, behind its hidden switch, off by default). The app draws the
++ * stroke in flight itself, from the Pencil's coalesced and predicted touches, where the page says a pen writes; the page tells it
++ * the tool and where the paper is ({type:"tool", pen, color, width, alpha, area, holes}, all in CSS pixels of the window), and
++ * the finished points come back as wbPencil.stroke([{x, y, p, t}...]), played through the sheet's own down, move and up so the
++ * stroke is saved the way a Pencil's is. It answers the points the stroke kept, or false (no page, not a pen, a selection up):
++ * the app then stops taking strokes until the page sends the tool again. A real Pencil press where the app takes strokes is left
++ * to the app (wbOwns), so a stroke is never saved twice. */
++const WB_PID = 9999, WB_MAX = 20000;
++let wbNative = false, wbSent = null, wbSentAt = "", wbRaf = 0;
++const wbIn = (x, y, r) => x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3];
++function wbOwns(e) {
++  const m = wbSent;
++  return !!(wbNative && m && m.pen && e.pointerType === "pen" && e.pointerId !== WB_PID && wbIn(e.clientX, e.clientY, m.area) && !m.holes.some(r => wbIn(e.clientX, e.clientY, r)));
++}
++function wbHex(v) {
++  const el = h("span", { style: `position:absolute;visibility:hidden;color:${v}` }); (FOCUS ? FOCUS.page : document.body).append(el);
++  const c = getComputedStyle(el).color; el.remove();
++  const n = /rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/.exec(c);
++  return n ? "#" + n.slice(1, 4).map(x => (+x).toString(16).padStart(2, "0")).join("") : "#000000";
++}
++const wbBox = r => [Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)];
++function wbToolNow() {
++  if (!FOCUS || !wbNative) return { type: "tool", pen: false };
++  const s = FOCUS.sheet, t = K.TOOL.t, sc = s.c.closest(".ink-focus-s"), r = s.c.getBoundingClientRect(), v = sc ? sc.getBoundingClientRect() : r;
++  // the paper as far as it shows: the sheet inside its scroller, inside the window
++  const area = [Math.max(r.left, v.left, 0), Math.max(r.top, v.top, 0), Math.min(r.right, v.right, innerWidth), Math.min(r.bottom, v.bottom, innerHeight)];
++  const pen = !!s.th && (t === "pen" || t === "hl") && !s.sel && !s.drag && area[2] - area[0] > 20 && area[3] - area[1] > 20;
++  if (!pen) return { type: "tool", pen: false };
++  // where a Pencil does something else: the bars and menus over the paper, and the pictures, live blocks and buttons on it
++  const over = [...FOCUS.page.children].filter(el => el !== sc && !el.contains(sc)), on = [...s.c.parentElement.querySelectorAll("a, button, input, .rc-im, .ink-emb, .ink-selm")];
++  const holes = over.concat(on, [...document.querySelectorAll(".ink-tb, .ink-wb-pal")]).map(el => el.getBoundingClientRect())
++    .filter(b => b.width > 0 && b.height > 0 && b.right > area[0] && b.left < area[2] && b.bottom > area[1] && b.top < area[3])
++    .sort((a, b) => b.width * b.height - a.width * a.height).slice(0, 16).map(wbBox);
++  const hl = t === "hl", key = K.toolColour(t);
++  return { type: "tool", pen: true, color: wbHex(hl ? (K.HLS[key] || K.HLS["hl-yellow"]) : (K.PENS[key] || K.PENS.ink)), width: Math.round(K.toolWidth(t) * r.width / W * 100) / 100, alpha: hl ? .45 : 1, area: area.map(Math.round), holes };
++}
++/** Tell the app the tool and the paper, when it changed (the next frame, so a burst of scrolls sends one). */
++function wbTool(now) {
++  if (!wbNative) return;
++  const send = () => { wbRaf = 0; const m = wbToolNow(), j = JSON.stringify(m); if (j !== wbSentAt) { wbSent = m; wbSentAt = j; toApp(m); } };
++  if (now) { cancelAnimationFrame(wbRaf); return send(); }
++  wbRaf ||= requestAnimationFrame(send);
++}
++function wbWatch() {
++  const re = () => wbTool();
++  for (const t of ["ink:tool", "resize", "ink:focusclosed"]) addEventListener(t, re);
++  addEventListener("scroll", re, { capture: true, passive: true });
++  addEventListener("pointerup", re, { capture: true });   // a selection made or let go, a bar opened
++  addEventListener("keyup", re, { capture: true });
++  if (window.visualViewport) visualViewport.addEventListener("resize", re);
++  new ResizeObserver(re).observe(document.documentElement);
++}
++function wbStroke(pts) {
++  if (!wbNative || !FOCUS || !Array.isArray(pts) || !pts.length || pts.length > WB_MAX) return false;
++  const s = FOCUS.sheet, t = K.TOOL.t;
++  if (!s.th || (t !== "pen" && t !== "hl") || s.sel || s.drag) { wbTool(true); return false; }
++  const ok = pts.filter(q => q && Number.isFinite(q.x) && Number.isFinite(q.y)).map(q => ({ x: q.x, y: q.y, p: Number.isFinite(q.p) ? Math.max(0, Math.min(1, q.p)) : .5 }));
++  if (!ok.length) return false;
++  const ev = (q, b) => ({ pointerId: WB_PID, pointerType: "pen", isPrimary: true, button: 0, buttons: b, clientX: q.x, clientY: q.y, pressure: q.p, width: 1, height: 1,
++    target: s.c, preventDefault() {}, stopPropagation() {}, getCoalescedEvents: () => [], getPredictedEvents: () => [] });
++  s.down(ev(ok[0], 1));
++  if (!s.cur || s.pid !== WB_PID) return false;
++  for (const q of ok.slice(1)) s.move(ev(q, 1));
++  const n = s.cur.p.length;
++  s.up(ev(ok.at(-1), 0));
++  wbTool();
++  return n;
++}
+ function pencilDo(a, x, y) {
+   if (!FOCUS) return false;
+   const T = K.TOOL.t;
+--- /dev/null
++++ b/web/test/drive_hiveboard_ink.mjs
+@@ -0,0 +1,86 @@
++// The Hive Board app's native pen (projects/hive-board HiveBoard/NativeInk.swift, behind its hidden switch), the page's side, on the
++// preview with a fake app handler:
++//   node test/cdp.mjs test/drive_hiveboard_ink.mjs "http://127.0.0.1:PORT/preview.html?app=1&ink=1"
++// With window.__hbNativeInk the page tells the app the tool and where the paper is ({type:"tool", pen, color, width, alpha, area, holes})
++// and wbPencil.stroke(points) saves one stroke with those points, played through the sheet's own down, move and up. A real Pencil
++// press where the app takes strokes is left to it; the eraser, a selection or a closed page answer false. Without the flag there is
++// no wbPencil.stroke and no tool message.
++export const fixturesOnly = true;
++export default async page => {
++  let fails = 0; const ok = (n, v, more = "") => { console.log((v ? "ok   " : "FAIL ") + n + (v ? "" : "  " + more)); fails += !v; };
++  const TH = "ink-native", F = `document.querySelector(".ink-focus")`;
++  const msgs = () => page.eval(`JSON.stringify(window.__wb || [])`).then(JSON.parse);
++  const tools = async () => (await msgs()).filter(x => x.type === "tool");
++  const K = body => page.eval(`import("./js/ink/store.js").then(K => { ${body} })`);
++  const strokes = sid => K(`return JSON.stringify(K.ownStrokes(${JSON.stringify(TH)}, ${JSON.stringify(sid)}).filter(s => s.p))`).then(JSON.parse);
++  await page.size(1180, 820);
++  const handler = `window.webkit = { messageHandlers: { hiveBoard: { postMessage(m) { (window.__wb ||= []).push(JSON.parse(JSON.stringify(m))); } } } };`;
++
++  // ---- the app with its switch off: no stroke and no tool message ----
++  await page.go("");
++  const a1 = await page.send("Page.addScriptToEvaluateOnNewDocument", { source: handler });
++  await page.go("&hb=1&wb=off1&new=1#comms/" + TH); await page.sleep(2000);
++  const off = await page.eval(`({ open: !!${F}, stroke: typeof window.wbPencil.stroke })`);
++  ok("with the switch off there is no wbPencil.stroke", off.open && off.stroke === "undefined", JSON.stringify(off));
++  ok("with the switch off the page sends no tool message", !(await tools()).length, JSON.stringify(await msgs()));
++  await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: (a1.result || a1).identifier });
++
++  // ---- switch on ----
++  const a2 = await page.send("Page.addScriptToEvaluateOnNewDocument", { source: handler + " window.__hbNativeInk = 1;" });
++  await page.go("&hb=2&wb=nat1&new=1#comms/" + TH); await page.sleep(2000);
++  await K(`K.setTool("t", "pen"); return 1;`); await page.sleep(300);
++  let t = (await tools()).at(-1);
++  const scr = await page.eval(`(() => { const r = document.querySelector('.ink-focus .ink-sheet[data-sheet="nat1"]').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom, innerWidth, innerHeight]; })()`);
++  ok("the app hears the pen, its colour, width and the paper", t && t.pen === true && /^#[0-9a-f]{6}$/.test(t.color) && t.width > 0 && t.width < 40 && t.alpha === 1 && t.area?.length === 4
++    && t.area[0] >= Math.max(0, scr[0]) - 1 && t.area[2] <= Math.min(scr[2], scr[4]) + 1 && t.area[2] - t.area[0] > 200 && t.area[3] - t.area[1] > 200 && Array.isArray(t.holes) && t.holes.length <= 16, JSON.stringify({ t, scr }));
++  // a point on the paper, clear of every hole (the bars over it)
++  const free = (x, y) => t.area && x > t.area[0] && x < t.area[2] && y > t.area[1] && y < t.area[3] && !t.holes.some(r => x >= r[0] - 2 && x <= r[2] + 2 && y >= r[1] - 2 && y <= r[3] + 2);
++  const cx = Math.round((t.area[0] + t.area[2]) / 2), cy = Math.round((t.area[1] + t.area[3]) / 2);
++  ok("the middle of the paper is not under a hole", free(cx, cy) && free(cx - 120, cy) && free(cx + 120, cy + 60), JSON.stringify({ cx, cy, holes: t.holes }));
++  const bar = await page.eval(`(() => { const b = document.querySelector(".ink-focus .ink-tb"); if (!b) return null; const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
++  ok("the toolbar is a hole the app leaves to the page", !bar || !free(bar[0], bar[1]), JSON.stringify({ bar, holes: t.holes }));
++
++  // ---- one stroke through wbPencil.stroke ----
++  const pts = Array.from({ length: 24 }, (_, i) => ({ x: cx - 120 + i * 10, y: cy + Math.round(30 * Math.sin(i / 4)), p: .3 + i / 60, t: i * 8 }));
++  const n = await page.eval(`wbPencil.stroke(${JSON.stringify(pts)})`); await page.sleep(400);
++  let ss = await strokes("nat1");
++  ok("the stroke is saved once", n === 24 && ss.length === 1, JSON.stringify({ n, ss: ss.length }));
++  const k = await page.eval(`(async () => { const { W } = await import("./js/ink/grammar.js"); return W; })()`);
++  const geo = await page.eval(`(() => { const sh = document.querySelector('.ink-focus .ink-sheet[data-sheet="nat1"]'); const c = sh.querySelector(".ink-sheet-c"); const r = c.getBoundingClientRect(); return [r.left, r.top, r.width]; })()`);
++  const st = ss[0], sc = k / geo[2];
++  const same = st && st.p.length === pts.length && st.p.every((q, i) => Math.abs(q[0] - (pts[i].x - geo[0]) * sc) < .2 && Math.abs(q[1] - (pts[i].y - geo[1]) * sc) < .2 && Math.abs(q[2] - Math.round(pts[i].p * 100) / 100) < .011);
++  ok("with the same points and pressure, as a pen", same && st.t === "pen" && st.c === (await page.eval(`window.__inkTool.c`)), JSON.stringify({ st: st && { t: st.t, c: st.c, p: st.p.slice(0, 3) }, geo, k }));
++  ok("the app is told again after the stroke, still a pen", (await tools()).at(-1)?.pen === true);
++
++  // ---- a real Pencil press where the app takes strokes is the app's ----
++  await page.eval(`(() => { const sh = document.querySelector('.ink-focus .ink-sheet[data-sheet="nat1"]'), c = sh.querySelector(".ink-sheet-c");
++    const ev = (type, x, y, b) => c.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, pointerType: "pen", isPrimary: true, clientX: x, clientY: y, pressure: .5, buttons: b }));
++    ev("pointerdown", ${cx}, ${cy + 80}, 1); for (let i = 1; i < 12; i++) ev("pointermove", ${cx} + i * 8, ${cy + 80}, 1); ev("pointerup", ${cx + 96}, ${cy + 80}, 0); return 1; })()`);
++  await page.sleep(400);
++  ok("a real Pencil stroke there saves nothing (the app has it)", (await strokes("nat1")).length === 1, JSON.stringify((await strokes("nat1")).length));
++
++  // ---- the highlighter ----
++  await K(`K.setTool("t", "hl"); return 1;`); await page.sleep(300);
++  t = (await tools()).at(-1);
++  ok("the highlighter: a pen to the app, broad and see-through", t && t.pen === true && t.alpha < 1 && t.width > (await tools()).filter(x => x.pen && x.alpha === 1).at(-1).width && /^#[0-9a-f]{6}$/.test(t.color), JSON.stringify(t));
++  const n2 = await page.eval(`wbPencil.stroke(${JSON.stringify(pts.map(q => ({ ...q, y: q.y + 140 })))})`); await page.sleep(400);
++  ss = await strokes("nat1");
++  ok("a highlighter stroke saves as one", n2 === 24 && ss.length === 2 && ss[1].t === "hl", JSON.stringify({ n2, ss: ss.map(x => x.t) }));
++
++  // ---- the eraser: not a pen ----
++  await K(`K.setTool("t", "eraser"); return 1;`); await page.sleep(300);
++  ok("the eraser tells the app there is no pen", (await tools()).at(-1)?.pen === false, JSON.stringify((await tools()).at(-1)));
++  ok("and a stroke then answers false and saves nothing", (await page.eval(`wbPencil.stroke(${JSON.stringify(pts)})`)) === false && (await strokes("nat1")).length === 2);
++  await K(`K.setTool("t", "pen"); return 1;`); await page.sleep(300);
++  ok("bad points answer false", (await page.eval(`[wbPencil.stroke([]), wbPencil.stroke("x"), wbPencil.stroke([{ x: "a", y: null }])]`)).every(v => v === false) && (await strokes("nat1")).length === 2);
++
++  // ---- closed: no pen ----
++  await page.key("Escape"); await page.sleep(600);
++  ok("closing the page tells the app there is no pen", !(await page.eval(`!!${F}`)) && (await tools()).at(-1)?.pen === false, JSON.stringify((await tools()).at(-1)));
++  ok("with no page open a stroke answers false", (await page.eval(`wbPencil.stroke(${JSON.stringify(pts)})`)) === false);
++
++  await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: (a2.result || a2).identifier });
++  const errs = page.errors.filter(e => !/favicon|net::ERR|404 \(File not found\) \S+\/files\//.test(e));
++  ok("no page errors", !errs.length, errs.join(" | "));
++  console.log(fails ? `${fails} failed` : "all ok"); if (fails) process.exitCode = 1;
++};

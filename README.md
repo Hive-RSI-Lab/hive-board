@@ -54,8 +54,10 @@ prefix of yours and use that bundle id below.)
    stops the uploads.
 4. **Find your Team ID.** [Membership details](https://developer.apple.com/account#MembershipDetailsCard), the 10-character
    **Team ID**.
-5. **Add four repository secrets.** On GitHub, this repo, **Settings**, **Secrets and variables**, **Actions**, **New
-   repository secret**, one at a time:
+5. **Add four secrets to a `testflight` environment.** On GitHub, this repo, **Settings**, **Environments**, **New
+   environment**, name it `testflight`, **Configure environment**. Under **Deployment branches and tags** choose
+   **Selected branches and tags** and add `main`, so only `main` can use these secrets. Then under **Environment
+   secrets**, **Add environment secret**, one at a time:
 
    | Name | Value |
    |---|---|
@@ -66,7 +68,9 @@ prefix of yours and use that bundle id below.)
 
    Then delete the downloaded `.p8` from your laptop. GitHub never shows a secret again, even to you.
 6. **Start a build.** **Actions**, **build**, **Run workflow** (or push anything to `main`). With the secrets present the
-   run signs the app and uploads it; without them it only makes the unsigned `.ipa`.
+   `testflight` job signs the app with Apple's cloud-managed distribution certificate and uploads it; without them that
+   job only notes that the secrets are missing, and the unsigned `.ipa` is made either way. Pull requests never reach
+   the secrets.
 7. **Add yourself as an internal tester.** App Store Connect, **Apps**, **Hive Board**, **TestFlight**. Under
    **Internal Testing** click **+**, make a group called `Me`, and add yourself (your Apple account must be a user on the
    team, which the account holder is). Turn on **Automatic distribution** so every new build reaches the group by

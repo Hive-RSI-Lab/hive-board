@@ -50,8 +50,13 @@ prefix of yours and use that bundle id below.)
 
    Why Admin and not App Manager: uploading works with App Manager, but the build has to be signed on the runner first,
    and Xcode's cloud signing with an API key needs an Admin key. With an App Manager key it stops with a
-   "Cloud signing permission error".[^1][^2] The key can be revoked on the same page at any time; revoking it only
-   stops the uploads.
+   "Cloud signing permission error".[^1][^2]
+
+   What this key lets the build do: on its first signed run Apple creates a **cloud-managed distribution certificate**
+   and an **App Store provisioning profile** for Hive Board in your team, on this key. An Admin key is broad: whoever
+   holds it could also manage your team's users and other apps, which is why it goes only into a GitHub environment that
+   only `main` can use, and the job writes it to a private file for one step and deletes it after. Revoking the key on
+   the same page stops all of this at once; the certificate stays in your account, where Apple manages it.
 4. **Find your Team ID.** [Membership details](https://developer.apple.com/account#MembershipDetailsCard), the 10-character
    **Team ID**.
 5. **Add four secrets to a `testflight` environment.** On GitHub, this repo, **Settings**, **Environments**, **New

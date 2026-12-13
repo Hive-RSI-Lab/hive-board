@@ -104,6 +104,23 @@ enum PencilAction: String {
     }
 }
 
+/// A squeeze acts the moment it starts. A short squeeze leaves the new tool on; holding it longer than `hold` makes the
+/// switch last only while held (hold to erase, let go to write), for the eraser and previous-tool actions.
+struct SqueezeHold {
+    static let hold: TimeInterval = 0.5
+    private(set) var began: TimeInterval?
+    private(set) var action: PencilAction = .ignore
+
+    mutating func start(_ a: PencilAction, at t: TimeInterval) { began = t; action = a }
+
+    /// True when the squeeze that just ended should switch the tool back.
+    mutating func end(at t: TimeInterval) -> Bool {
+        defer { began = nil }
+        guard let b = began, action == .eraser || action == .previous else { return false }
+        return t - b >= SqueezeHold.hold
+    }
+}
+
 struct BoardWeb: UIViewRepresentable {
     let opened: Opened
     @Binding var phase: BoardView.Phase
@@ -193,9 +210,22 @@ struct BoardWeb: UIViewRepresentable {
             send(.from(UIPencilInteraction.preferredTapAction), squeeze: false, at: tap.hoverPose?.location)
         }
 
+        private var hold = SqueezeHold()
+
         func pencilInteraction(_ i: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
-            guard squeeze.phase == .ended else { return }
-            send(.from(UIPencilInteraction.preferredSqueezeAction), squeeze: true, at: squeeze.hoverPose?.location)
+            let now = ProcessInfo.processInfo.systemUptime
+            switch squeeze.phase {
+            case .began:
+                let a = PencilAction.from(UIPencilInteraction.preferredSqueezeAction)
+                hold.start(a, at: now)
+                send(a, squeeze: true, at: squeeze.hoverPose?.location)
+            case .ended, .cancelled:
+                // a long squeeze was a hold: the same toggle again puts the tool back
+                let a = hold.action
+                if hold.end(at: now) { send(a, squeeze: true, at: nil) }
+            default:
+                break
+            }
         }
 
         // MARK: where the page may go
@@ -218,6 +248,9 @@ struct BoardWeb: UIViewRepresentable {
             decisionHandler(.cancel)
             if main && a.navigationType == .linkActivated, ["https", "http", "mailto"].contains(u.scheme ?? "") {
                 UIApplication.shared.open(u)
+            } else if main && parent.phase == .loading {
+                // the page tried to send the board elsewhere before it opened: say so rather than spin
+                parent.phase = .failed("\(parent.opened.hive.name) sent the board to \(u.host ?? "another page"), which this app doesn't open.")
             }
         }
 

@@ -6,7 +6,9 @@ struct SavedToken: Codable {
     let token: String
     let exp: Double   // seconds since 1970
 
-    var fresh: Bool { exp > Date().timeIntervalSince1970 + 120 }
+    /// Seconds a token must have left to be used: enough to open a board and load it.
+    static let minLeft: Double = 120
+    var fresh: Bool { exp > Date().timeIntervalSince1970 + SavedToken.minLeft }
 }
 
 enum Keychain {

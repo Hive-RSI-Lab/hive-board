@@ -50,17 +50,19 @@ struct Sheet: Decodable, Identifiable, Hashable {
 
     enum CodingKeys: String, CodingKey { case thread, sid, title, at, made, by, sends, name }
 
+    // Made once: a formatter is slow to make, and the list sorts on every redraw.
+    private static let isoFrac: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
+    }()
+    private static let iso = ISO8601DateFormatter()
+    private static let local: DateFormatter = {
+        let g = DateFormatter(); g.locale = Locale(identifier: "en_US_POSIX"); g.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"; return g
+    }()
+
     static func parse(_ s: String) -> Date? {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f.date(from: s) { return d }
-        f.formatOptions = [.withInternetDateTime]
-        if let d = f.date(from: s) { return d }
+        if let d = isoFrac.date(from: s) ?? iso.date(from: s) { return d }
         // The board writes local times without a zone (2026-12-13T01:25:13): read them as this iPad's time.
-        let g = DateFormatter()
-        g.locale = Locale(identifier: "en_US_POSIX")
-        g.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
-        return g.date(from: String(s.prefix(19)))
+        return local.date(from: String(s.prefix(19)))
     }
 }
 
@@ -98,6 +100,7 @@ final class AppModel: ObservableObject {
 
     private var gates: [String: GateInfo] = [:]
     private let sheetSignIn = SignIn()
+    private var reSignIns: [String: [Date]] = [:]
 
     init() {
         if let d = UserDefaults.standard.data(forKey: "hives"), let h = try? JSONDecoder().decode([Hive].self, from: d) {
@@ -120,7 +123,10 @@ final class AppModel: ObservableObject {
 
     /// Every Hive's whiteboards, newest first.
     var all: [Sheet] {
-        hives.flatMap { sheets[$0.host] ?? [] }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+        hives.flatMap { sheets[$0.host] ?? [] }
+            .map { ($0, $0.date ?? .distantPast) }   // each date read once, not on every comparison
+            .sorted { $0.1 > $1.1 }
+            .map(\.0)
     }
 
     func hive(_ host: String) -> Hive? { hives.first { $0.host == host } }
@@ -240,6 +246,14 @@ final class AppModel: ObservableObject {
     func boardNeedsSignIn(_ o: Opened) {
         Keychain.remove(o.hive.host)
         opened = nil
+        // A gate that keeps refusing a fresh token (a clock far off, a changed app) would loop sheet, board, sheet: stop at two.
+        let now = Date()
+        reSignIns[o.hive.host] = (reSignIns[o.hive.host] ?? []).filter { now.timeIntervalSince($0) < 120 } + [now]
+        if reSignIns[o.hive.host]!.count > 2 {
+            reSignIns[o.hive.host] = nil
+            state[o.hive.host] = .signIn("\(o.hive.name) keeps asking to sign in again. Check the iPad's date and time, then sign in.")
+            return
+        }
         Task {
             try? await Task.sleep(nanoseconds: 700_000_000)   // let the board close before the sign-in sheet opens
             if await signIn(o.hive), await prepareCookie(o.hive) { opened = o }

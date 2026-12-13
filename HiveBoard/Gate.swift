@@ -163,7 +163,7 @@ enum Gate {
         do { c = try JWT.verify(tok, keys: keys) } catch { throw GateError(why: "The sign-in's token didn't check out (\(error.localizedDescription)).") }
         let auds = (c["aud"] as? [String]) ?? [(c["aud"] as? String) ?? ""]
         guard auds.contains(gate.aud) else { throw GateError(why: "The sign-in came back for another app.") }
-        guard let exp = (c["exp"] as? NSNumber)?.doubleValue, exp > now + 10 else { throw GateError(why: "The sign-in came back already run out. Try again.") }
+        guard let exp = (c["exp"] as? NSNumber)?.doubleValue, exp > now + SavedToken.minLeft else { throw GateError(why: "The sign-in came back already run out. Try again.") }
         if let iss = c["iss"] as? String, teamOf(iss) != gate.team { throw GateError(why: "The sign-in came back from another team.") }
         return SavedToken(token: tok, exp: exp)
     }

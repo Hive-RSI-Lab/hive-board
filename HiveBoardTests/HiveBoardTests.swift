@@ -195,6 +195,19 @@ final class PencilTests: XCTestCase {
         XCTAssertEqual(PencilAction.palette.script(squeeze: true, at: nil), #"window.wbPencil && window.wbPencil.squeeze("palette")"#)
     }
 
+    func testSqueezeHold() {
+        var h = SqueezeHold()
+        h.start(.eraser, at: 10)
+        XCTAssertFalse(h.end(at: 10.2), "a quick squeeze leaves the eraser on")
+        h.start(.eraser, at: 20)
+        XCTAssertTrue(h.end(at: 21), "a held squeeze puts the pen back on release")
+        XCTAssertFalse(h.end(at: 22), "a second end without a start does nothing")
+        h.start(.previous, at: 30)
+        XCTAssertTrue(h.end(at: 31))
+        h.start(.palette, at: 40)
+        XCTAssertFalse(h.end(at: 45), "a held palette squeeze leaves the palette open")
+    }
+
     func testKeychainRoundTrip() throws {
         let host = "test.invalid"
         // An unsigned simulator host has no keychain entitlement (-34018); a signed one must pass.

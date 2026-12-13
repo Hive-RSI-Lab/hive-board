@@ -7,11 +7,18 @@ own whiteboard page, so everything the browser version does works the same.
 What the app adds over Safari:
 
 - **Apple Pencil squeeze and double-tap** do what your Pencil settings say (Settings, Apple Pencil): switch to the
-  eraser and back, or open the colour palette (it opens next to the Pencil's tip on a squeeze).
+  eraser and back, or open the colour palette (it opens next to the Pencil's tip on a squeeze). Squeeze and hold
+  (half a second or more) to erase only while you hold: let go and you are back on the pen.
 - Full screen, no address bar, no Safari gestures stealing strokes.
-- Sign-in once per Hive. Google won't sign in inside an app's web view, so the app opens a Safari sheet for the
-  Cloudflare sign-in, gets a token for that Hive (valid about a day), keeps it in this iPad's Keychain only, and signs
-  in again by itself when it runs out (usually without asking, while your Google session lasts).
+- Sign-in per Hive. Google won't sign in inside an app's web view, so the app opens a Safari sheet for the
+  Cloudflare sign-in and gets a token for that Hive. The token lasts as long as the Hive's Cloudflare Access session
+  (often a day; a longer session in Cloudflare means fewer sign-ins). When it runs out the app signs in again, which
+  usually takes one tap on iOS's **Continue** alert while your Google session lasts. If it runs out while a board is
+  open, the board closes to the sign-in and reopens after it. The dash writes strokes a few seconds after you lift the
+  Pencil, so the last few seconds before a sign-out may need redrawing.
+- The token is kept in this iPad's Keychain and in the app's own web view as a cookie, and is never sent anywhere
+  but its Hive. **Sign out** under **Hives** clears both. Deleting the app clears the cookie, but iOS may keep
+  Keychain items after an app is deleted, so sign out first if you are handing the iPad on.
 - Any number of Hives (a dash behind Cloudflare Access, or one with no gate) under **Hives**.
 
 ### First launch

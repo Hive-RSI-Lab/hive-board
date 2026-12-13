@@ -178,7 +178,7 @@ final class InkRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     var finished: (InkStroke) -> Void = { _ in }
     private var touch: UITouch?
 
-    override init() {
+    init() {
         super.init(target: nil, action: nil)
         delegate = self
         cancelsTouchesInView = true

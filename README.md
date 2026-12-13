@@ -76,6 +76,14 @@ prefix of yours and use that bundle id below.)
    `testflight` job signs the app with Apple's cloud-managed distribution certificate and uploads it; without them that
    job only notes that the secrets are missing, and the unsigned `.ipa` is made either way. Pull requests never reach
    the secrets.
+
+   If Apple refuses to sign the unsigned archive, the job tries a second way by itself (a warning in the run says so):
+   it archives with a development signature first, which also makes an **Apple Development** certificate and a
+   development profile on the key. That way can stop with "no devices" if the team has none registered. If it does,
+   register the iPad once: plug it into the laptop, open iTunes, click the iPad icon, then click **Serial Number** on
+   the Summary page until it shows the UDID; right-click to copy it, and add it at
+   [Devices](https://developer.apple.com/account/resources/devices/list) with **+**.
+   Then run the workflow again.
 7. **Add yourself as an internal tester.** App Store Connect, **Apps**, **Hive Board**, **TestFlight**. Under
    **Internal Testing** click **+**, make a group called `Me`, and add yourself (your Apple account must be a user on the
    team, which the account holder is). Turn on **Automatic distribution** so every new build reaches the group by

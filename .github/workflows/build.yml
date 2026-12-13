@@ -6,9 +6,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+# A newer push cancels an older run only on pull requests: on main a run may be mid-upload to TestFlight, so it queues.
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
@@ -17,6 +18,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Pick the build number
+        # TestFlight needs a new build number for every upload, re-runs included.
+        run: echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))" >> "$GITHUB_ENV"
 
       - name: Pick the newest Xcode
         run: |
@@ -50,7 +55,7 @@ jobs:
           set -o pipefail
           xcodebuild archive -project HiveBoard.xcodeproj -scheme HiveBoard -configuration Release \
             -destination 'generic/platform=iOS' -archivePath build/HiveBoard.xcarchive \
-            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= | tail -20
           mkdir -p build/ipa/Payload
           cp -R build/HiveBoard.xcarchive/Products/Applications/HiveBoard.app build/ipa/Payload/
@@ -89,6 +94,9 @@ jobs:
       ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
     steps:
+      - name: Pick the build number
+        run: echo "BUILD_NUMBER=$((GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))" >> "$GITHUB_ENV"
+
       - name: Look for the signing secrets
         id: have
         env:
@@ -121,19 +129,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/asc"
           printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
 
-      - name: Archive
+      - name: Write the export options
         if: steps.have.outputs.ok == '1'
         run: |
-          set -o pipefail
-          xcodebuild archive -project HiveBoard.xcodeproj -scheme HiveBoard -configuration Release \
-            -destination 'generic/platform=iOS' -archivePath build/HiveBoard.xcarchive \
-            CURRENT_PROJECT_VERSION=${{ github.run_number }} DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= | tail -20
-
-      - name: Sign with Apple's cloud certificate and upload to TestFlight
-        if: steps.have.outputs.ok == '1'
-        run: |
-          cat > build/export.plist <<PLIST
+          cat > build-export.plist <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
@@ -145,12 +144,46 @@ jobs:
             <key>uploadSymbols</key><true/>
           </dict></plist>
           PLIST
+
+      # Way 1: an unsigned archive, signed at export by Apple's cloud-managed distribution certificate. Needs no
+      # certificate on the runner. If Apple refuses it, way 2 below archives with automatic signing instead.
+      - name: Archive unsigned, sign and upload at export (way 1)
+        id: way1
+        if: steps.have.outputs.ok == '1'
+        continue-on-error: true
+        run: |
           set -o pipefail
-          xcodebuild -exportArchive -archivePath build/HiveBoard.xcarchive -exportPath build/export \
-            -exportOptionsPlist build/export.plist -allowProvisioningUpdates \
+          xcodebuild archive -project HiveBoard.xcodeproj -scheme HiveBoard -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/way1.xcarchive \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= | tail -20
+          xcodebuild -exportArchive -archivePath build/way1.xcarchive -exportPath build/export1 \
+            -exportOptionsPlist build-export.plist -allowProvisioningUpdates \
             -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" | tail -40
-          echo "::notice::Build ${{ github.run_number }} is uploaded. TestFlight offers it once Apple finishes processing (about 15 minutes)."
+
+      # Way 2: archive signed for development (Xcode makes or fetches the development certificate and profile with
+      # the key), then export re-signs it for the App Store with the cloud distribution certificate. A development
+      # profile can need one registered device on the team; the README says how to add the iPad if this asks for one.
+      - name: Archive with automatic signing, then upload (way 2)
+        if: steps.have.outputs.ok == '1' && steps.way1.outcome == 'failure'
+        run: |
+          echo "::warning::Way 1 (unsigned archive) didn't upload; trying way 2 (automatically signed archive)."
+          set -o pipefail
+          xcodebuild archive -project HiveBoard.xcodeproj -scheme HiveBoard -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/way2.xcarchive \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" | tail -20
+          xcodebuild -exportArchive -archivePath build/way2.xcarchive -exportPath build/export2 \
+            -exportOptionsPlist build-export.plist -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" | tail -40
+
+      - name: Say it is uploaded
+        if: steps.have.outputs.ok == '1'
+        run: echo "::notice::Build $BUILD_NUMBER is uploaded. TestFlight offers it once Apple finishes processing (about 15 minutes)."
 
       - name: Remove the key
         if: always()

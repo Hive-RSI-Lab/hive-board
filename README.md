@@ -59,10 +59,10 @@ prefix of yours and use that bundle id below.)
    the same page stops all of this at once; the certificate stays in your account, where Apple manages it.
 4. **Find your Team ID.** [Membership details](https://developer.apple.com/account#MembershipDetailsCard), the 10-character
    **Team ID**.
-5. **Add four secrets to a `testflight` environment.** On GitHub, this repo, **Settings**, **Environments**, **New
-   environment**, name it `testflight`, **Configure environment**. Under **Deployment branches and tags** choose
-   **Selected branches and tags** and add `main`, so only `main` can use these secrets. Then under **Environment
-   secrets**, **Add environment secret**, one at a time:
+5. **Add four secrets to the `testflight` environment.** On GitHub, this repo, **Settings**, **Environments**, click
+   `testflight` (the first build made it; if it isn't there, **New environment** with that name). Check that
+   **Deployment branches and tags** shows **Selected branches and tags** with `main` only, so only `main` can use these
+   secrets (set it so if not). Then under **Environment secrets**, **Add environment secret**, one at a time:
 
    | Name | Value |
    |---|---|

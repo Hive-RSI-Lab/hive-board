@@ -219,6 +219,7 @@ struct HivesView: View {
     @State private var address = ""
     @State private var problem: String?
     @AppStorage(LatencyProbe.key) private var inkLatency = false
+    @AppStorage(NativeInk.key) private var nativeInk = false
     @State private var tools = false   // the hidden switches: long-press the version to show them
 
     var body: some View {
@@ -263,11 +264,16 @@ struct HivesView: View {
                         .accessibilityIdentifier("version")
                 }
 
-                if tools || inkLatency {
+                if tools || inkLatency || nativeInk {
                     Section {
                         Toggle("Show ink latency", isOn: $inkLatency).accessibilityIdentifier("ink-latency-switch")
                     } footer: {
                         Text("Times the Pencil inside an open whiteboard: pen-down to paint and event to frame, median and 95th. Takes effect the next time a board opens.")
+                    }
+                    Section {
+                        Toggle("Draw the stroke natively", isOn: $nativeInk).accessibilityIdentifier("native-ink-switch")
+                    } footer: {
+                        Text("The app paints the Pencil's line while it is down and hands the finished stroke to the board. Needs a Hive whose board supports it. Takes effect the next time a board opens.")
                     }
                 }
             }

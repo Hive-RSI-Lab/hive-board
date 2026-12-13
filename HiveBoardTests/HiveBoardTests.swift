@@ -328,3 +328,152 @@ final class LatencyTests: XCTestCase {
         XCTAssertNil(other.frameStats)
     }
 }
+
+/// The native live-stroke layer: what it sends, what it accepts from the page, and a stroke through the bridge.
+final class NativeInkTests: XCTestCase {
+    func testStrokeScriptHasOnlyNumbers() {
+        var s = InkStroke()
+        s.add(InkPoint(x: 10, y: 20, p: 0.5, t: 5))
+        s.add(InkPoint(x: 10, y: 20, p: 0.6, t: 6))                 // the same place again: dropped
+        s.add(InkPoint(x: .nan, y: 1, p: 0.5, t: 4))                // not finite: dropped
+        s.add(InkPoint(x: 12.25, y: 21, p: 1.7, t: 2))             // pressure held to 1, time never goes back
+        XCTAssertEqual(s.points.count, 2)
+        XCTAssertEqual(s.json, "[[10.00,20.00,0.500,5.0],[12.25,21.00,1.000,5.0]]")
+        XCTAssertTrue(s.script.hasPrefix("window.wbPencil && window.wbPencil.stroke ? window.wbPencil.stroke([[10.00,"))
+        let allowed = Set("window.wbPencil&&.stroke?():false[],0123456789 -")
+        XCTAssertTrue(s.script.allSatisfy { allowed.contains($0) }, s.script)
+    }
+
+    func testStrokeStopsAtTheCap() {
+        var s = InkStroke()
+        for i in 0..<(NativeInk.maxPoints + 50) { s.add(InkPoint(x: Double(i), y: 0, p: 0.5, t: Double(i))) }
+        XCTAssertEqual(s.points.count, NativeInk.maxPoints)
+    }
+
+    func testToolMessage() {
+        let t = InkTool(["type": "tool", "pen": true, "color": "#1a2B3c", "width": 3.5, "alpha": 0.4,
+                         "area": [0, 50, 800, 1000], "holes": [[0, 50, 800, 110], ["x"], [5, 5, 1, 1]] as [Any]])
+        XCTAssertTrue(t.pen)
+        XCTAssertEqual(t.width, 3.5)
+        XCTAssertEqual(t.alpha, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(t.holes.count, 1, "only good rectangles")
+        XCTAssertTrue(t.takes(CGPoint(x: 400, y: 500)))
+        XCTAssertFalse(t.takes(CGPoint(x: 400, y: 80)), "on a toolbar")
+        XCTAssertFalse(t.takes(CGPoint(x: 400, y: 20)), "off the sheet")
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        t.color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        XCTAssertEqual(Int((r * 255).rounded()), 0x1a)
+        XCTAssertEqual(Int((b * 255).rounded()), 0x3c)
+        XCTAssertNotNil(InkTool.hex("#abc"))
+        XCTAssertNil(InkTool.hex("red"))
+        XCTAssertNil(InkTool.hex("#12345g"))
+        // no area, or pen not a Bool: the layer stays off
+        XCTAssertFalse(InkTool(["pen": true]).takes(CGPoint(x: 1, y: 1)))
+        XCTAssertFalse(InkTool(["pen": "yes", "area": [0, 0, 10, 10]]).takes(CGPoint(x: 1, y: 1)))
+        XCTAssertFalse(InkTool(["pen": true, "area": [0, 0, Double.infinity, 10]]).takes(CGPoint(x: 1, y: 1)))
+    }
+
+    /// A page that says the pen is on, a stroke drawn through the overlay, and the page saving one stroke with those points.
+    func testStrokeReachesThePage() throws {
+        let hive = Hive(name: "T", host: "board.test")
+        var phase = BoardView.Phase.open
+        let web = BoardWeb(opened: Opened(hive: hive, thread: "t", sid: "board", fresh: false),
+                           phase: Binding(get: { phase }, set: { phase = $0 }), close: {}, needsSignIn: {}, nativeInk: true)
+        let coord = web.makeCoordinator()
+        let cfg = WKWebViewConfiguration()
+        cfg.userContentController.add(WeakHandler(coord), name: "hiveBoard")
+        cfg.userContentController.addUserScript(NativeInk.userScript)
+        let w = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 320), configuration: cfg)
+        coord.web = w
+        coord.attachInk(w)
+        let win = UIWindow(frame: UIScreen.main.bounds)
+        win.rootViewController = UIViewController()
+        win.rootViewController?.view.addSubview(w)
+        win.makeKeyAndVisible()
+        defer { w.removeFromSuperview(); win.isHidden = true }
+
+        let page = """
+        <!doctype html><body style="margin:0"><script>
+        window.saved = [];
+        window.wbPencil = Object.freeze({ stroke: pts => { window.saved.push(pts); return pts.length; } });
+        if (window.__hbNativeInk) window.webkit.messageHandlers.hiveBoard.postMessage(
+          { type: "tool", pen: true, color: "#224466", width: 2.5, alpha: 1, area: [0, 0, 320, 320], holes: [[0, 0, 320, 40]] });
+        </script></body>
+        """
+        w.loadHTMLString(page, baseURL: URL(string: "https://board.test/")!)
+        try waitUntil("the page says the pen is on") { coord.inkTool.pen }
+        XCTAssertFalse(coord.inkTool.takes(CGPoint(x: 100, y: 20)), "the page's toolbar stays the page's")
+        XCTAssertNotNil(coord.inkOverlay?.superview)
+        XCTAssertTrue(coord.inkRecognizer?.view === w)
+
+        // what the recogniser does with a Pencil's touches: begin, coalesced moves with a prediction, lift
+        let o = try XCTUnwrap(coord.inkOverlay)
+        let t0: TimeInterval = 1000
+        o.begin(coord.inkTool, at: InkPoint(x: 50, y: 60, p: 0.3, t: 0), time: t0)
+        o.move([(CGPoint(x: 52, y: 61), 0.4, t0 + 0.004), (CGPoint(x: 55.5, y: 63.25), 0.5, t0 + 0.008)],
+               predicted: [CGPoint(x: 70, y: 70)])
+        XCTAssertEqual(o.predicted.count, 1)
+        o.move([(CGPoint(x: 60, y: 66), 0.45, t0 + 0.012)], predicted: [])
+        let s = try XCTUnwrap(o.end())
+        XCTAssertEqual(s.points.count, 4, "predicted points are drawn, never sent")
+        coord.sendStroke(s)
+        try waitUntil("the page answers") { coord.inkAnswer != nil }
+        XCTAssertEqual(coord.inkAnswer as? Int, 4)
+        try waitUntil("the app's line goes once the page has it") { o.stroke.points.isEmpty }
+
+        var back: Any?
+        w.evaluateJavaScript("JSON.stringify(window.saved)") { r, _ in back = r }
+        try waitUntil("the saved strokes read back") { back != nil }
+        let data = try XCTUnwrap((back as? String)?.data(using: .utf8))
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[[Double]]])
+        XCTAssertEqual(saved.count, 1, "one stroke")
+        let want: [[Double]] = [[50, 60, 0.3, 0], [52, 61, 0.4, 4], [55.5, 63.25, 0.5, 8], [60, 66, 0.45, 12]]
+        XCTAssertEqual(saved[0].count, want.count)
+        for (a, b) in zip(saved[0], want) {
+            XCTAssertEqual(a.count, 4)
+            for (x, y) in zip(a, b) { XCTAssertEqual(x, y, accuracy: 0.01) }
+        }
+
+        // the same page from another host: its tool message is dropped and the layer stays off
+        let web2 = BoardWeb(opened: Opened(hive: Hive(name: "U", host: "elsewhere.test"), thread: "t", sid: "board", fresh: false),
+                            phase: Binding(get: { phase }, set: { phase = $0 }), close: {}, needsSignIn: {}, nativeInk: true)
+        let coord2 = web2.makeCoordinator()
+        cfg.userContentController.removeScriptMessageHandler(forName: "hiveBoard")
+        cfg.userContentController.add(WeakHandler(coord2), name: "hiveBoard")
+        let w2 = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 320), configuration: cfg)
+        win.rootViewController?.view.addSubview(w2)
+        defer { w2.removeFromSuperview() }
+        w2.loadHTMLString(page, baseURL: URL(string: "https://board.test/")!)
+        let quiet = expectation(description: "three seconds pass")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { quiet.fulfill() }
+        wait(for: [quiet], timeout: 5)
+        XCTAssertFalse(coord2.inkTool.pen)
+
+        // with the switch off, a tool message changes nothing
+        let web3 = BoardWeb(opened: Opened(hive: hive, thread: "t", sid: "board", fresh: false),
+                            phase: Binding(get: { phase }, set: { phase = $0 }), close: {}, needsSignIn: {})
+        let coord3 = web3.makeCoordinator()
+        cfg.userContentController.removeScriptMessageHandler(forName: "hiveBoard")
+        cfg.userContentController.add(WeakHandler(coord3), name: "hiveBoard")
+        let w3 = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 320), configuration: cfg)
+        win.rootViewController?.view.addSubview(w3)
+        defer { w3.removeFromSuperview() }
+        w3.loadHTMLString(page, baseURL: URL(string: "https://board.test/")!)
+        let quiet3 = expectation(description: "three seconds pass")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { quiet3.fulfill() }
+        wait(for: [quiet3], timeout: 5)
+        XCTAssertFalse(coord3.inkTool.pen)
+    }
+
+    private func waitUntil(_ what: String, _ ok: @escaping () -> Bool) throws {
+        let e = expectation(description: what)
+        let until = Date().addingTimeInterval(20)
+        func poll() {
+            if ok() { e.fulfill(); return }
+            if Date() > until { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: poll)
+        }
+        poll()
+        wait(for: [e], timeout: 25)
+    }
+}

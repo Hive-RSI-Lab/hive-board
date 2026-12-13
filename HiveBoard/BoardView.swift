@@ -11,13 +11,14 @@ struct BoardView: View {
     @State private var showBack = false
     @AppStorage(LatencyProbe.key) private var inkLatency = false
     @StateObject private var meter = LatencyMeter()
+    @AppStorage(NativeInk.key) private var nativeInk = false
 
     enum Phase: Equatable { case loading, open, missing, failed(String) }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             BoardWeb(opened: opened, phase: $phase, close: close, needsSignIn: { model.boardNeedsSignIn(opened) },
-                     meter: inkLatency ? meter : nil)
+                     meter: inkLatency ? meter : nil, nativeInk: nativeInk)
                 .ignoresSafeArea()
             if phase != .open {
                 cover
@@ -136,6 +137,8 @@ struct BoardWeb: UIViewRepresentable {
     let needsSignIn: () -> Void
     /// Set while the hidden ink-latency switch is on: the page's timings go here.
     var meter: LatencyMeter? = nil
+    /// Set while the hidden native-ink switch is on: the app draws the Pencil's in-flight stroke (NativeInk.swift).
+    var nativeInk = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -147,6 +150,7 @@ struct BoardWeb: UIViewRepresentable {
         cfg.defaultWebpagePreferences.preferredContentMode = .recommended
         cfg.userContentController.add(WeakHandler(context.coordinator), name: "hiveBoard")
         if meter != nil { cfg.userContentController.addUserScript(LatencyProbe.userScript) }
+        if nativeInk { cfg.userContentController.addUserScript(NativeInk.userScript) }
         let w = WKWebView(frame: .zero, configuration: cfg)
         w.navigationDelegate = context.coordinator
         w.uiDelegate = context.coordinator
@@ -160,6 +164,7 @@ struct BoardWeb: UIViewRepresentable {
         pencil.delegate = context.coordinator
         w.addInteraction(pencil)
         context.coordinator.web = w
+        if nativeInk { context.coordinator.attachInk(w) }
         context.coordinator.load()
         return w
     }
@@ -186,6 +191,7 @@ struct BoardWeb: UIViewRepresentable {
 
         func load() {
             guard let w = web else { return }
+            inkTool = InkTool()   // a page that loads again says its tool again; until then the Pencil is the page's
             // Read the cookie store once first: the cookie the list set reaches the page's first request.
             w.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self, weak w] _ in
                 guard let self, let w else { return }
@@ -195,7 +201,8 @@ struct BoardWeb: UIViewRepresentable {
 
         private var host: String { parent.opened.hive.host }
 
-        // MARK: the page's messages: ready, open {th, sid, title, found}, close {th}, latency {down, frame}
+        // MARK: the page's messages: ready, open {th, sid, title, found}, close {th}, latency {down, frame},
+        // tool {pen, color, width, alpha, area, holes}
 
         func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
             guard m.frameInfo.isMainFrame, m.frameInfo.securityOrigin.host == host,
@@ -207,8 +214,48 @@ struct BoardWeb: UIViewRepresentable {
                 parent.close()
             case "latency":
                 parent.meter?.add(b)
+            case "tool":
+                if parent.nativeInk { inkTool = InkTool(b) }
             default:
                 break
+            }
+        }
+
+        // MARK: the native live stroke (off unless the hidden switch is on)
+
+        private(set) var inkTool = InkTool()
+        private(set) var inkOverlay: InkOverlay?
+        private(set) var inkRecognizer: InkRecognizer?
+        /// Strokes handed to the page, and what its wbPencil.stroke answered for the last one.
+        private(set) var inkSent = 0
+        private(set) var inkAnswer: Any?
+
+        func attachInk(_ w: WKWebView) {
+            let o = InkOverlay(frame: w.bounds)
+            w.addSubview(o)
+            let r = InkRecognizer()
+            r.overlay = o
+            r.tool = { [weak self] in
+                guard let self, self.parent.phase == .open, self.parent.nativeInk else { return nil }
+                return self.inkTool
+            }
+            r.finished = { [weak self] s in self?.sendStroke(s) }
+            w.addGestureRecognizer(r)
+            inkOverlay = o
+            inkRecognizer = r
+        }
+
+        /// Hands a finished stroke to the page, then takes the app's line away once the page has drawn its own.
+        func sendStroke(_ s: InkStroke) {
+            guard let w = web, !s.points.isEmpty else { inkOverlay?.clear(); return }
+            inkSent += 1
+            w.evaluateJavaScript(s.script) { [weak self] r, _ in
+                self?.inkAnswer = r
+                // a page without wbPencil.stroke answers false: the next strokes go to the page as before
+                if (r as? NSNumber)?.intValue ?? 0 <= 0 { self?.inkTool = InkTool() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    if self?.inkOverlay?.drawing == false { self?.inkOverlay?.clear() }
+                }
             }
         }
 

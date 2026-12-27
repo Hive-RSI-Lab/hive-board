@@ -1,5 +1,7 @@
 # Hive Board
 
+A companion app for [the Hive](https://github.com/ihsan-sa/hive), open-source software that runs a team of AI agents on your own computer.
+
 An iPad app for the whiteboards on your Hives (each Hive is one dash, reached at its https address). It opens on one
 list of every whiteboard on every Hive you've added, newest first, with a **New whiteboard** button. Tap one and it opens full screen, drawn by the dash's
 own whiteboard page, so everything the browser version does works the same.
